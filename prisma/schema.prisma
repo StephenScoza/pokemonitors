@@ -15,10 +15,32 @@ enum ProductStatus {
   UNKNOWN
 }
 
+enum AccessibilityState {
+  reachable_product
+  blocked_or_challenged
+  unknown_requires_browser
+  network_failure
+}
+
+enum AvailabilityState {
+  in_stock
+  out_of_stock
+  unavailable
+  unknown
+}
+
 enum ProductEventType {
   STATUS_CHANGED
   DEMAND_THRESHOLD_CROSSED
   MANUAL_CHECK
+}
+
+enum StockEventType {
+  NEW_PRODUCT
+  RESTOCKED
+  WENT_OUT_OF_STOCK
+  PRICE_CHANGED
+  UNKNOWN_STATE
 }
 
 enum AlertKind {
@@ -27,6 +49,11 @@ enum AlertKind {
   QUEUE_DETECTED
   SECURITY_DETECTED
   HIGH_DEMAND
+  STOCK_NEW_PRODUCT
+  STOCK_RESTOCKED
+  STOCK_WENT_OUT_OF_STOCK
+  STOCK_PRICE_CHANGED
+  STOCK_UNKNOWN_STATE
   TEST
 }
 
@@ -35,10 +62,13 @@ model Product {
   name                   String
   url                    String               @unique
   source                 String
+  retailer               String?
   sku                    String?
   price                  Decimal?             @db.Decimal(10, 2)
   imageUrl               String?
   status                 ProductStatus        @default(UNKNOWN)
+  availabilityState      AvailabilityState    @default(unknown)
+  accessibilityState     AccessibilityState   @default(unknown_requires_browser)
   demandScore            Int                  @default(0)
   watchCount             Int                  @default(0)
   statusChangeCount      Int                  @default(0)
@@ -49,14 +79,19 @@ model Product {
   lastCheckedAt          DateTime?
   lastStatusChangedAt    DateTime?
   lastHighDemandAlertAt  DateTime?
+  observedAt             DateTime?
+  firstObservedReachableAt DateTime?
   createdAt              DateTime             @default(now())
   updatedAt              DateTime             @updatedAt
   scoreHistory           DemandScoreHistory[]
   events                 ProductEvent[]
+  stockEvents            StockEvent[]
   alerts                 AlertDelivery[]
 
   @@index([source])
   @@index([status])
+  @@index([availabilityState])
+  @@index([accessibilityState])
   @@index([lastCheckedAt])
 }
 
@@ -80,6 +115,24 @@ model ProductEvent {
   payload        Json?
   createdAt      DateTime          @default(now())
   product        Product           @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId, createdAt])
+  @@index([type, createdAt])
+}
+
+model StockEvent {
+  id                     String             @id @default(cuid())
+  productId              String
+  type                   StockEventType
+  previousAvailability   AvailabilityState?
+  nextAvailability       AvailabilityState?
+  previousPrice          Decimal?           @db.Decimal(10, 2)
+  nextPrice              Decimal?           @db.Decimal(10, 2)
+  accessibilityState     AccessibilityState
+  dedupeKey              String             @unique
+  payload                Json?
+  createdAt              DateTime           @default(now())
+  product                Product            @relation(fields: [productId], references: [id], onDelete: Cascade)
 
   @@index([productId, createdAt])
   @@index([type, createdAt])

@@ -1,4 +1,4 @@
-import { ProductStatus } from "@prisma/client";
+import { AvailabilityState, ProductStatus } from "@prisma/client";
 import { describe, expect, it } from "vitest";
 
 import { PokemonCenterAdapter } from "@/monitors/pokemonCenter";
@@ -35,7 +35,8 @@ describe("PokemonCenterAdapter", () => {
 
     const result = adapter.parse(html, context);
 
-    expect(result.status).toBe(ProductStatus.UNKNOWN);
+    expect(result.status).toBe(ProductStatus.IN_STOCK);
+    expect(result.availability).toBe(AvailabilityState.in_stock);
     expect(result.access).toMatchObject({
       status: "reachable_product",
       productIdentityFound: true
@@ -57,7 +58,8 @@ describe("PokemonCenterAdapter", () => {
 
     const result = adapter.parse(html, context);
 
-    expect(result.status).toBe(ProductStatus.QUEUE);
+    expect(result.status).toBe(ProductStatus.UNKNOWN);
+    expect(result.availability).toBe(AvailabilityState.unknown);
     expect(result.access.status).toBe("blocked_or_challenged");
     expect(result.barrier?.type).toBe("QUEUE");
     expect(result.evidence.join(" ")).toContain("Queue");
@@ -75,7 +77,8 @@ describe("PokemonCenterAdapter", () => {
 
     const result = adapter.parse(html, context);
 
-    expect(result.status).toBe(ProductStatus.QUEUE);
+    expect(result.status).toBe(ProductStatus.UNKNOWN);
+    expect(result.availability).toBe(AvailabilityState.unknown);
     expect(result.access.status).toBe("blocked_or_challenged");
     expect(result.barrier).toEqual({
       type: "SECURITY",
@@ -120,7 +123,8 @@ describe("PokemonCenterAdapter", () => {
       statusCode: 403
     });
 
-    expect(result.status).toBe(ProductStatus.QUEUE);
+    expect(result.status).toBe(ProductStatus.UNKNOWN);
+    expect(result.availability).toBe(AvailabilityState.unknown);
     expect(result.access).toMatchObject({
       status: "blocked_or_challenged",
       httpStatus: 403,

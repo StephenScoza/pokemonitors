@@ -1,4 +1,4 @@
-import { AlertKind, ProductStatus } from "@prisma/client";
+import { AlertKind, AvailabilityState, ProductStatus, StockEventType } from "@prisma/client";
 
 import { config } from "@/lib/config";
 import type { AlertPayload, ProductAlertNotifier } from "@/services/alertDedupe";
@@ -34,10 +34,12 @@ type ProductAlertSnapshot = {
   name: string;
   url: string;
   source?: string;
+  retailer?: string | null;
   sku?: string | null;
   price?: string | null;
   imageUrl?: string | null;
   status: ProductStatus;
+  availabilityState?: AvailabilityState;
   demandScore: number;
   barrier?: {
     type: "QUEUE" | "SECURITY";
@@ -52,6 +54,11 @@ const ALERT_TITLES: Record<AlertKind, string> = {
   QUEUE_DETECTED: "Queue detected",
   SECURITY_DETECTED: "Security detected",
   HIGH_DEMAND: "High demand",
+  STOCK_NEW_PRODUCT: "New Product",
+  STOCK_RESTOCKED: "Restock",
+  STOCK_WENT_OUT_OF_STOCK: "Out of Stock",
+  STOCK_PRICE_CHANGED: "Price Change",
+  STOCK_UNKNOWN_STATE: "Unknown",
   TEST: "Test alert"
 };
 
@@ -61,7 +68,20 @@ const ALERT_COLORS: Record<AlertKind, number> = {
   QUEUE_DETECTED: 0x2f6bff,
   SECURITY_DETECTED: 0x2f6bff,
   HIGH_DEMAND: 0x2f6bff,
+  STOCK_NEW_PRODUCT: 0x2f6bff,
+  STOCK_RESTOCKED: 0x2f6bff,
+  STOCK_WENT_OUT_OF_STOCK: 0x2f6bff,
+  STOCK_PRICE_CHANGED: 0x2f6bff,
+  STOCK_UNKNOWN_STATE: 0x2f6bff,
   TEST: 0x6366f1
+};
+
+const STOCK_EVENT_ALERT_KIND: Record<StockEventType, AlertKind> = {
+  NEW_PRODUCT: AlertKind.STOCK_NEW_PRODUCT,
+  RESTOCKED: AlertKind.STOCK_RESTOCKED,
+  WENT_OUT_OF_STOCK: AlertKind.STOCK_WENT_OUT_OF_STOCK,
+  PRICE_CHANGED: AlertKind.STOCK_PRICE_CHANGED,
+  UNKNOWN_STATE: AlertKind.STOCK_UNKNOWN_STATE
 };
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -78,6 +98,23 @@ function productFromPayload(alert: AlertPayload): ProductAlertSnapshot | null {
   const product = (payload as Record<string, unknown>).product;
   if (!product || typeof product !== "object") return null;
   return product as ProductAlertSnapshot;
+}
+
+type StockEventAlertSnapshot = {
+  type: StockEventType;
+  previousAvailability?: AvailabilityState | null;
+  nextAvailability?: AvailabilityState | null;
+  previousPrice?: string | null;
+  nextPrice?: string | null;
+};
+
+function stockEventFromPayload(alert: AlertPayload): StockEventAlertSnapshot | null {
+  const payload = alert.payload;
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
+
+  const event = (payload as Record<string, unknown>).event;
+  if (!event || typeof event !== "object") return null;
+  return event as StockEventAlertSnapshot;
 }
 
 function priceValue(product: ProductAlertSnapshot) {
@@ -120,10 +157,25 @@ function linkField(product: ProductAlertSnapshot) {
   const ebayUrl = searchUrl("https://www.ebay.com/sch/i.html?_nkw=", product.name);
 
   return [
+    `[Product](${product.url})`,
     `[StockX](${stockXUrl})`,
     "",
     `[SnkrDunk](${snkrDunkUrl}) | [Ebay](${ebayUrl}) | [Report Bugs](https://github.com/StephenScoza/pokemonitors/issues)`
   ].join("\n");
+}
+
+function stockEventLabel(type: StockEventType) {
+  if (type === StockEventType.NEW_PRODUCT) return "New Product";
+  if (type === StockEventType.RESTOCKED) return "Restock";
+  if (type === StockEventType.WENT_OUT_OF_STOCK) return "Out of Stock";
+  if (type === StockEventType.PRICE_CHANGED) return "Price Change";
+  return "Unknown";
+}
+
+function stockIndicator(state?: AvailabilityState | null) {
+  if (state === AvailabilityState.in_stock) return ":green_circle:";
+  if (state === AvailabilityState.out_of_stock) return ":red_circle:";
+  return ":white_circle:";
 }
 
 function footerText() {
@@ -233,6 +285,78 @@ export function buildDiscordEmbed(alert: AlertPayload): DiscordEmbed {
   return embed;
 }
 
+export function alertKindForStockEvent(type: StockEventType) {
+  return STOCK_EVENT_ALERT_KIND[type];
+}
+
+export function buildStockEventWebhookBody(alert: AlertPayload) {
+  const product = productFromPayload(alert);
+  const event = stockEventFromPayload(alert);
+
+  if (!product || !event) {
+    return {
+      username: config.stockAlertAppName,
+      ...(config.discordWebhookAvatarUrl ? { avatar_url: config.discordWebhookAvatarUrl } : {}),
+      embeds: [buildDiscordEmbed({ ...alert, kind: AlertKind.TEST, payload: undefined })]
+    };
+  }
+
+  const retailer = product.retailer ?? sourceName(product.source);
+  const eventLabel = stockEventLabel(event.type);
+  const embed: DiscordEmbed = {
+    author: buildBrandAuthor(retailer),
+    title: product.name,
+    url: product.url,
+    color: ALERT_COLORS[alert.kind],
+    fields: [
+      {
+        name: "Retailer",
+        value: retailer,
+        inline: true
+      },
+      {
+        name: "Price",
+        value: event.nextPrice ? `$${event.nextPrice}` : priceValue(product),
+        inline: true
+      },
+      {
+        name: "Type",
+        value: eventLabel,
+        inline: true
+      },
+      {
+        name: "SKU",
+        value: product.sku ?? "N/A",
+        inline: true
+      },
+      {
+        name: "Stock",
+        value: stockIndicator(event.nextAvailability ?? product.availabilityState),
+        inline: true
+      },
+      {
+        name: "Links",
+        value: linkField(product),
+        inline: false
+      }
+    ],
+    footer: buildBrandFooter(),
+    timestamp: new Date().toISOString()
+  };
+
+  if (product.imageUrl) {
+    embed.thumbnail = {
+      url: product.imageUrl
+    };
+  }
+
+  return {
+    username: retailer,
+    ...(config.discordWebhookAvatarUrl ? { avatar_url: config.discordWebhookAvatarUrl } : {}),
+    embeds: [embed]
+  };
+}
+
 function buildBrandAuthor(name = "Pokemonitors") {
   return {
     name,
@@ -257,6 +381,11 @@ function buildBrandThumbnail() {
 
 export function buildDiscordWebhookBody(alert: AlertPayload) {
   const product = productFromPayload(alert);
+  const stockEvent = stockEventFromPayload(alert);
+
+  if (stockEvent) {
+    return buildStockEventWebhookBody(alert);
+  }
 
   return {
     username: product ? sourceName(product.source) : "Pokemonitors",
@@ -313,6 +442,18 @@ export class DiscordWebhookNotifier implements ProductAlertNotifier {
   async send(alert: AlertPayload) {
     if (!this.webhookUrl) {
       throw new Error("DISCORD_WEBHOOK_URL is not configured.");
+    }
+
+    await postDiscordWebhook(this.webhookUrl, alert);
+  }
+}
+
+export class DiscordStockAlertNotifier implements ProductAlertNotifier {
+  constructor(private readonly webhookUrl = config.stockAlertWebhookUrl) {}
+
+  async send(alert: AlertPayload) {
+    if (!this.webhookUrl) {
+      throw new Error("STOCK_ALERT_WEBHOOK_URL is not configured.");
     }
 
     await postDiscordWebhook(this.webhookUrl, alert);

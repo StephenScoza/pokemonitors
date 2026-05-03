@@ -1,4 +1,4 @@
-import { ProductStatus } from "@prisma/client";
+import { AvailabilityState, ProductStatus } from "@prisma/client";
 import * as cheerio from "cheerio";
 
 import type {
@@ -20,8 +20,12 @@ const SECURITY_TERMS = [
   "hcaptcha",
   "h-captcha",
   "captcha",
+  "press & hold",
   "security check",
   "security challenge",
+  "cloudflare challenge",
+  "cf-chl",
+  "cf-browser-verification",
   "bot detection",
   "are you human"
 ];
@@ -34,9 +38,13 @@ const BLOCK_TERMS = [
   "rate limit",
   "rate limited",
   "forbidden",
+  "akamai challenge",
+  "akamai bot",
   "bot manager",
   "perimeterx",
-  "datadome"
+  "px-captcha",
+  "datadome",
+  "dd-captcha"
 ];
 
 const CHALLENGE_STATUS_CODES = new Set([401, 403, 429]);
@@ -47,6 +55,7 @@ type ProductIdentityMetadata = {
   sku?: string | null;
   price?: string | null;
   imageUrl?: string | null;
+  availability?: AvailabilityState;
 };
 
 function textIncludesAny(text: string, terms: string[]) {
@@ -59,6 +68,19 @@ function asObject(value: unknown): JsonObject | null {
   }
 
   return null;
+}
+
+function firstObject(value: unknown): JsonObject | null {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const object = asObject(item);
+      if (object) return object;
+    }
+
+    return null;
+  }
+
+  return asObject(value);
 }
 
 function flattenJsonLd(value: unknown): JsonObject[] {
@@ -81,6 +103,35 @@ function priceFromValue(value: unknown): string | null {
   if (value === undefined || value === null || value === "") return null;
   const parsed = Number(value);
   return Number.isFinite(parsed) && parsed >= 0 ? parsed.toFixed(2) : null;
+}
+
+function availabilityFromSchemaValue(value: unknown): AvailabilityState | null {
+  const availability = String(value ?? "").toLowerCase();
+
+  if (availability.includes("instock")) return AvailabilityState.in_stock;
+  if (availability.includes("outofstock") || availability.includes("soldout")) return AvailabilityState.out_of_stock;
+  if (availability.includes("discontinued") || availability.includes("unavailable")) return AvailabilityState.unavailable;
+
+  return null;
+}
+
+function availabilityFromText(pageText: string): AvailabilityState {
+  if (pageText.includes("out of stock") || pageText.includes("sold out")) return AvailabilityState.out_of_stock;
+  if (pageText.includes("currently unavailable") || pageText.includes("unavailable")) return AvailabilityState.unavailable;
+  if (pageText.includes("add to cart") || pageText.includes("add to bag") || pageText.includes("in stock")) {
+    return AvailabilityState.in_stock;
+  }
+
+  return AvailabilityState.unknown;
+}
+
+function productStatusFromAvailability(availability: AvailabilityState): ProductStatus {
+  if (availability === AvailabilityState.in_stock) return ProductStatus.IN_STOCK;
+  if (availability === AvailabilityState.out_of_stock || availability === AvailabilityState.unavailable) {
+    return ProductStatus.OUT_OF_STOCK;
+  }
+
+  return ProductStatus.UNKNOWN;
 }
 
 function firstString(value: unknown): string | null {
@@ -166,7 +217,8 @@ export class PokemonCenterAdapter implements ProductMonitorAdapter {
       evidence.push(`${label}.`);
       return {
         ...metadata,
-        status: ProductStatus.QUEUE,
+        status: ProductStatus.UNKNOWN,
+        availability: AvailabilityState.unknown,
         access: this.access("blocked_or_challenged", label, context.statusCode, metadata.identityFound),
         barrier: {
           type: "SECURITY",
@@ -183,7 +235,8 @@ export class PokemonCenterAdapter implements ProductMonitorAdapter {
       evidence.push("Queue or waiting room text detected.");
       return {
         ...metadata,
-        status: ProductStatus.QUEUE,
+        status: ProductStatus.UNKNOWN,
+        availability: AvailabilityState.unknown,
         access: this.access("blocked_or_challenged", "Queue or waiting room marker detected.", context.statusCode, metadata.identityFound),
         barrier: {
           type: "QUEUE",
@@ -194,11 +247,12 @@ export class PokemonCenterAdapter implements ProductMonitorAdapter {
     }
 
     if (metadata.identityFound) {
+      const availability = metadata.availability ?? availabilityFromText(pageText);
       evidence.push("Real product identity found in public HTML; product page is reachable.");
-      evidence.push("Availability is not inferred from this HTTP-only challenge detector.");
       return {
         ...metadata,
-        status: ProductStatus.UNKNOWN,
+        status: productStatusFromAvailability(availability),
+        availability,
         access: this.access("reachable_product", "Real product identity found in public HTML.", context.statusCode, true),
         evidence
       };
@@ -209,6 +263,7 @@ export class PokemonCenterAdapter implements ProductMonitorAdapter {
     return {
       ...metadata,
       status: ProductStatus.UNKNOWN,
+      availability: AvailabilityState.unknown,
       access: this.access(
         "unknown_requires_browser",
         "No public challenge marker and no product identity in HTTP response.",
@@ -254,6 +309,7 @@ export class PokemonCenterAdapter implements ProductMonitorAdapter {
       imageUrl: absoluteImageUrl(imageUrl, pageUrl),
       price,
       sku,
+      availability: jsonLdProduct.availability,
       identityFound
     };
   }
@@ -271,12 +327,13 @@ export class PokemonCenterAdapter implements ProductMonitorAdapter {
         const records = flattenJsonLd(JSON.parse(raw));
         for (const record of records) {
           if (hasProductType(record["@type"])) {
-            const offers = asObject(record.offers);
+            const offers = firstObject(record.offers);
             product = {
               name: firstString(record.name) ?? undefined,
               sku: firstString(record.sku),
               price: priceFromValue(offers?.price ?? record.price),
-              imageUrl: firstString(record.image)
+              imageUrl: firstString(record.image),
+              availability: availabilityFromSchemaValue(offers?.availability ?? record.availability) ?? undefined
             };
             return;
           }

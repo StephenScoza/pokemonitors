@@ -43,10 +43,24 @@ export async function sendAlertOnce(
 }
 
 export class PrismaAlertDedupeStore implements AlertDedupeStore {
-  constructor(private readonly db: PrismaClient) {}
+  constructor(
+    private readonly db: PrismaClient,
+    private readonly ttlMs?: number
+  ) {}
 
   async reserve(alert: AlertPayload) {
     try {
+      if (this.ttlMs && this.ttlMs > 0) {
+        await this.db.alertDelivery.deleteMany({
+          where: {
+            dedupeKey: alert.dedupeKey,
+            sentAt: {
+              lt: new Date(Date.now() - this.ttlMs)
+            }
+          }
+        });
+      }
+
       await this.db.alertDelivery.create({
         data: {
           productId: alert.productId,

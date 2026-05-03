@@ -30,6 +30,7 @@ export const productCreateSchema = z.object({
   name: z.string().trim().min(1),
   url: z.string().trim().url(),
   source: z.string().trim().min(1),
+  retailer: optionalString,
   sku: optionalString,
   price: optionalPrice,
   imageUrl: optionalUrl,

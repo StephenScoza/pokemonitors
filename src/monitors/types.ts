@@ -1,4 +1,4 @@
-import type { ProductStatus } from "@prisma/client";
+import type { AccessibilityState, AvailabilityState, ProductStatus } from "@prisma/client";
 
 export type MonitorAccessStatus =
   | "reachable_product"
@@ -7,7 +7,7 @@ export type MonitorAccessStatus =
   | "network_failure";
 
 export type MonitorAccessClassification = {
-  status: MonitorAccessStatus;
+  status: AccessibilityState;
   reason: string;
   httpStatus?: number;
   productIdentityFound?: boolean;
@@ -15,6 +15,7 @@ export type MonitorAccessClassification = {
 
 export type ParsedAvailability = {
   status: ProductStatus;
+  availability: AvailabilityState;
   name?: string;
   sku?: string | null;
   price?: string | null;

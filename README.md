@@ -4,7 +4,7 @@ Pokemonitors is an MVP for monitoring public Pokemon card product availability s
 
 ## Safety Scope
 
-This app only reads public product pages at conservative intervals. It does not implement checkout automation, queue bypassing, captcha bypassing, purchase-limit evasion, account automation, or anti-bot circumvention. Queue and waiting-room pages are treated as a product status and can trigger a notification, but the monitor never attempts to pass through them.
+This app only reads public product pages at conservative intervals. It does not implement checkout automation, queue bypassing, captcha bypassing, purchase-limit evasion, account automation, or anti-bot circumvention. Queue, CAPTCHA, and waiting-room pages are classified as accessibility states only; stock-event alerts are sent only from reachable product pages.
 
 ## Stack
 
@@ -59,6 +59,9 @@ Optional:
 
 - `DISCORD_WEBHOOK_URL`: Discord webhook for embeds and `/api/test-discord-alert`.
 - `DISCORD_WEBHOOK_AVATAR_URL`: Optional public logo URL for Discord webhook avatar, embed author, and test-alert thumbnail. Discord cannot fetch `localhost` URLs, so use a deployed/static public URL.
+- `STOCK_ALERT_WEBHOOK_URL`: Discord webhook for stock-event embeds. Falls back to `DISCORD_WEBHOOK_URL` when omitted.
+- `STOCK_ALERT_DEDUP_TTL_MS`: Time window for suppressing repeat stock alerts with the same dedupe key. Defaults to `86400000`.
+- `STOCK_ALERT_APP_NAME`: Footer/app label for stock-event embeds. Defaults to `Pokemonitors`.
 - `DEFAULT_MONITOR_INTERVAL_MINUTES`: Default product polling interval. Defaults to `30`.
 - `MIN_MONITOR_INTERVAL_MINUTES`: Floor enforced by the app. Defaults to `15`.
 - `MONITOR_SCAN_INTERVAL_MINUTES`: BullMQ scan cadence. Defaults to `5`.
@@ -79,6 +82,7 @@ npm run db:seed      # Seed only
 npm run lint         # ESLint
 npm run typecheck    # TypeScript
 npm run test         # Vitest
+npm run build        # Next.js production build
 ```
 
 ## API
@@ -107,9 +111,28 @@ Pokemon Center monitoring is intentionally conservative and HTTP-only. It classi
 
 The detector does not use browser automation, solve CAPTCHA, bypass queues, refresh through challenges, or infer “not blocked” from HTTP-only evidence unless real product identity is present.
 
+### Product-State Events
+
+Product-state monitoring runs only when accessibility is `reachable_product`. The stock availability states are:
+
+- `in_stock`
+- `out_of_stock`
+- `unavailable`
+- `unknown`
+
+The transition layer emits these persisted `StockEvent` records:
+
+- `NEW_PRODUCT`: first reachable observation of product identity or SKU.
+- `RESTOCKED`: previous availability was `out_of_stock` or `unavailable`, and current availability is `in_stock`.
+- `WENT_OUT_OF_STOCK`: previous availability was `in_stock`, and current availability is `out_of_stock` or `unavailable`.
+- `PRICE_CHANGED`: previous price exists and current reachable price differs.
+- `UNKNOWN_STATE`: reachable product is no longer parseable into a stock state.
+
+Blocked, challenged, ambiguous, and network-failure responses update accessibility metadata but do not update price state, create stock alerts, or pollute product-state history.
+
 ## Alerts and Dedupe
 
-Status-change and high-demand notifications use durable `AlertDelivery` records with unique dedupe keys. A status transition can create one Discord alert for that transition; repeated checks with the same status do not resend it.
+Stock-event and high-demand notifications use durable `AlertDelivery` records with unique dedupe keys. A stock transition can create one Discord alert for that transition; repeated checks with the same state do not resend it within the configured dedupe window.
 
 Discord sends use retry/backoff for rate limits and transient server failures. If `DISCORD_WEBHOOK_URL` is not configured, monitor checks still update product state but skip Discord delivery.
 

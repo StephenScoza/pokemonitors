@@ -1,7 +1,7 @@
-import { AlertKind, ProductStatus } from "@prisma/client";
+import { AlertKind, AvailabilityState, ProductStatus, StockEventType } from "@prisma/client";
 import { describe, expect, it } from "vitest";
 
-import { buildDiscordWebhookBody } from "@/services/discord";
+import { buildDiscordWebhookBody, buildStockEventWebhookBody } from "@/services/discord";
 
 describe("buildDiscordWebhookBody", () => {
   it("formats Pokemon Center queue alerts like a monitor webhook", () => {
@@ -77,6 +77,46 @@ describe("buildDiscordWebhookBody", () => {
           name: "Type",
           value: "Hcaptcha is up (Stage 2)"
         })
+      ])
+    );
+  });
+
+  it("formats stock-event embeds with retailer, event type, SKU, stock, and links", () => {
+    const body = buildStockEventWebhookBody({
+      kind: AlertKind.STOCK_RESTOCKED,
+      dedupeKey: "stock:product-1:RESTOCKED",
+      payload: {
+        product: {
+          name: "Pokemon TCG Test Box",
+          url: "https://www.pokemoncenter.com/product/demo",
+          source: "pokemon-center",
+          retailer: "Pokemon Center US",
+          sku: "10-123",
+          price: "49.99",
+          imageUrl: "https://cdn.example.com/card.png",
+          status: ProductStatus.IN_STOCK,
+          availabilityState: AvailabilityState.in_stock,
+          demandScore: 80
+        },
+        event: {
+          type: StockEventType.RESTOCKED,
+          previousAvailability: AvailabilityState.out_of_stock,
+          nextAvailability: AvailabilityState.in_stock,
+          previousPrice: "49.99",
+          nextPrice: "49.99"
+        }
+      }
+    });
+
+    expect(body.username).toBe("Pokemon Center US");
+    expect(body.embeds[0].title).toBe("Pokemon TCG Test Box");
+    expect(body.embeds[0].fields).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: "Retailer", value: "Pokemon Center US" }),
+        expect.objectContaining({ name: "Type", value: "Restock" }),
+        expect.objectContaining({ name: "SKU", value: "10-123" }),
+        expect.objectContaining({ name: "Stock", value: ":green_circle:" }),
+        expect.objectContaining({ name: "Links", value: expect.stringContaining("Product") })
       ])
     );
   });

@@ -1,4 +1,4 @@
-import { AlertKind, ProductStatus } from "@prisma/client";
+import { AccessibilityState, AlertKind, AvailabilityState, ProductStatus, Prisma } from "@prisma/client";
 import type { Product } from "@prisma/client";
 
 import { config, normalizeMonitorInterval } from "@/lib/config";
@@ -7,7 +7,8 @@ import { getMonitorAdapter } from "@/monitors";
 import type { MonitorAccessClassification, ParsedAvailability, ProductMonitorAdapter } from "@/monitors/types";
 import { PrismaAlertDedupeStore, sendAlertOnce } from "@/services/alertDedupe";
 import { calculateDemandScore } from "@/services/demandScoring";
-import { DiscordWebhookNotifier } from "@/services/discord";
+import { DiscordStockAlertNotifier, DiscordWebhookNotifier, alertKindForStockEvent } from "@/services/discord";
+import { detectStockEvents } from "@/services/stockEvents";
 
 type CheckProductOptions = {
   manual?: boolean;
@@ -17,10 +18,12 @@ type ProductAlertSnapshot = {
   name: string;
   url: string;
   source: string;
+  retailer?: string | null;
   sku?: string | null;
   price?: string | null;
   imageUrl?: string | null;
   status: ProductStatus;
+  availabilityState: AvailabilityState;
   demandScore: number;
   barrier?: {
     type: "QUEUE" | "SECURITY";
@@ -37,20 +40,21 @@ function networkFailureAccess(error: unknown): MonitorAccessClassification {
   };
 }
 
+function productStatusFromAvailability(availability: AvailabilityState): ProductStatus {
+  if (availability === AvailabilityState.in_stock) return ProductStatus.IN_STOCK;
+  if (availability === AvailabilityState.out_of_stock || availability === AvailabilityState.unavailable) {
+    return ProductStatus.OUT_OF_STOCK;
+  }
+
+  return ProductStatus.UNKNOWN;
+}
+
 function shouldSkipForInterval(product: Product, now: Date) {
   if (!product.lastCheckedAt) return false;
 
   const intervalMinutes = normalizeMonitorInterval(product.monitorIntervalMinutes);
   const nextCheckAt = product.lastCheckedAt.getTime() + intervalMinutes * 60_000;
   return now.getTime() < nextCheckAt;
-}
-
-function alertKindForStatus(status: ProductStatus, barrier?: ProductAlertSnapshot["barrier"]) {
-  if (status === ProductStatus.IN_STOCK) return AlertKind.BACK_IN_STOCK;
-  if (status === ProductStatus.PREORDER) return AlertKind.PREORDER_LIVE;
-  if (barrier?.type === "SECURITY") return AlertKind.SECURITY_DETECTED;
-  if (status === ProductStatus.QUEUE) return AlertKind.QUEUE_DETECTED;
-  return null;
 }
 
 function productSnapshot(product: Product, barrier?: ProductAlertSnapshot["barrier"]): ProductAlertSnapshot {
@@ -62,13 +66,25 @@ function productSnapshot(product: Product, barrier?: ProductAlertSnapshot["barri
     price: product.price?.toString() ?? null,
     imageUrl: product.imageUrl,
     status: product.status,
+    availabilityState: product.availabilityState,
     demandScore: product.demandScore,
     barrier
   };
 }
 
-function statusAlertKey(productId: string, kind: AlertKind, status: ProductStatus, changedAt: Date) {
-  return `status:${productId}:${kind}:${status}:${changedAt.toISOString()}`;
+function stockProductSnapshot(product: Product): ProductAlertSnapshot {
+  return {
+    name: product.name,
+    url: product.url,
+    source: product.source,
+    retailer: product.retailer,
+    sku: product.sku,
+    price: product.price?.toString() ?? null,
+    imageUrl: product.imageUrl,
+    status: product.status,
+    availabilityState: product.availabilityState,
+    demandScore: product.demandScore
+  };
 }
 
 function highDemandAlertKey(productId: string, threshold: number) {
@@ -129,6 +145,52 @@ async function dispatchProductAlert(
   });
 }
 
+async function dispatchStockAlert(
+  product: Product,
+  event: ReturnType<typeof detectStockEvents>[number]
+) {
+  if (!product.alertsEnabled) {
+    return {
+      sent: false,
+      reason: "alerts-disabled"
+    } as const;
+  }
+
+  if (!config.stockAlertWebhookUrl) {
+    return {
+      sent: false,
+      reason: "stock-alert-webhook-not-configured"
+    } as const;
+  }
+
+  return sendAlertOnce(
+    new PrismaAlertDedupeStore(prisma, config.stockAlertDedupeTtlMs),
+    new DiscordStockAlertNotifier(),
+    {
+      productId: product.id,
+      kind: alertKindForStockEvent(event.type),
+      dedupeKey: event.dedupeKey,
+      payload: {
+        product: stockProductSnapshot(product),
+        event
+      }
+    }
+  );
+}
+
+async function recordManualCheck(productId: string, parsed: ParsedAvailability) {
+  await prisma.productEvent.create({
+    data: {
+      productId,
+      type: "MANUAL_CHECK",
+      payload: {
+        access: parsed.access,
+        evidence: parsed.evidence
+      }
+    }
+  });
+}
+
 export async function checkProductById(productId: string, options: CheckProductOptions = {}) {
   const now = new Date();
   const product = await prisma.product.findUnique({
@@ -157,6 +219,8 @@ export async function checkProductById(productId: string, options: CheckProductO
       },
       data: {
         lastCheckedAt: now,
+        observedAt: now,
+        accessibilityState: AccessibilityState.unknown_requires_browser,
         status: ProductStatus.UNKNOWN
       }
     });
@@ -181,6 +245,7 @@ export async function checkProductById(productId: string, options: CheckProductO
   } catch (error) {
     parsed = {
       status: ProductStatus.UNKNOWN,
+      availability: AvailabilityState.unknown,
       access: networkFailureAccess(error),
       evidence: ["Network failure before an HTTP response was received."],
       name: undefined,
@@ -190,11 +255,54 @@ export async function checkProductById(productId: string, options: CheckProductO
     };
   }
 
-  const statusChanged = parsed.status !== product.status;
+  if (parsed.access.status !== AccessibilityState.reachable_product) {
+    const updated = await prisma.product.update({
+      where: {
+        id: product.id
+      },
+      data: {
+        lastCheckedAt: now,
+        observedAt: now,
+        accessibilityState: parsed.access.status
+      }
+    });
+
+    if (options.manual) {
+      await recordManualCheck(product.id, parsed);
+    }
+
+    return {
+      product: updated,
+      skipped: false,
+      reason: "accessibility-only",
+      access: parsed.access,
+      evidence: parsed.evidence,
+      alerts: []
+    } as const;
+  }
+
+  const nextPrice = parsed.price ?? product.price?.toString() ?? null;
+  const stockEvents = detectStockEvents(
+    {
+      productId: product.id,
+      firstObservedReachableAt: product.firstObservedReachableAt,
+      availabilityState: product.availabilityState,
+      price: product.price?.toString() ?? null
+    },
+    {
+      accessibilityState: parsed.access.status,
+      availabilityState: parsed.availability,
+      price: nextPrice,
+      sku: parsed.sku ?? product.sku,
+      name: parsed.name ?? product.name
+    }
+  );
+  const nextStatus = productStatusFromAvailability(parsed.availability);
+  const statusChanged = nextStatus !== product.status;
   const nextStatusChangeCount = product.statusChangeCount + (statusChanged ? 1 : 0);
   const score = calculateDemandScore({
-    status: parsed.status,
-    recentlyBackInStock: statusChanged && parsed.status === ProductStatus.IN_STOCK,
+    status: nextStatus,
+    recentlyBackInStock: statusChanged && nextStatus === ProductStatus.IN_STOCK,
     watchCount: product.watchCount,
     statusChangeCount: nextStatusChangeCount,
     isHot: product.isHot,
@@ -209,13 +317,17 @@ export async function checkProductById(productId: string, options: CheckProductO
     data: {
       name: parsed.name ?? product.name,
       sku: parsed.sku ?? product.sku,
-      price: parsed.price ?? product.price,
+      price: nextPrice,
       imageUrl: parsed.imageUrl ?? product.imageUrl,
-      status: parsed.status,
+      status: nextStatus,
+      availabilityState: parsed.availability,
+      accessibilityState: parsed.access.status,
       demandScore: score.score,
       statusChangeCount: nextStatusChangeCount,
       lastCheckedAt: now,
-      lastStatusChangedAt: changedAt
+      lastStatusChangedAt: changedAt,
+      observedAt: now,
+      firstObservedReachableAt: product.firstObservedReachableAt ?? now
     }
   });
 
@@ -233,7 +345,7 @@ export async function checkProductById(productId: string, options: CheckProductO
         productId: product.id,
         type: "STATUS_CHANGED",
         previousStatus: product.status,
-        nextStatus: parsed.status,
+        nextStatus,
         payload: {
           access: parsed.access,
           evidence: parsed.evidence
@@ -243,17 +355,36 @@ export async function checkProductById(productId: string, options: CheckProductO
   }
 
   const sentAlerts: Array<{ kind: AlertKind; sent: boolean; reason: string }> = [];
-  const statusAlertKind = statusChanged ? alertKindForStatus(parsed.status, parsed.barrier) : null;
 
-  if (statusAlertKind && changedAt) {
-    const result = await dispatchProductAlert(
-      statusAlertKind,
-      updated,
-      statusAlertKey(product.id, statusAlertKind, parsed.status, changedAt),
-      parsed.barrier
-    );
+  for (const event of stockEvents) {
+    await prisma.stockEvent
+      .create({
+        data: {
+          productId: product.id,
+          type: event.type,
+          previousAvailability: event.previousAvailability,
+          nextAvailability: event.nextAvailability,
+          previousPrice: event.previousPrice,
+          nextPrice: event.nextPrice,
+          accessibilityState: parsed.access.status,
+          dedupeKey: event.dedupeKey,
+          payload: {
+            access: parsed.access,
+            evidence: parsed.evidence
+          }
+        }
+      })
+      .catch((error) => {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+          return null;
+        }
+
+        throw error;
+      });
+
+    const result = await dispatchStockAlert(updated, event);
     sentAlerts.push({
-      kind: statusAlertKind,
+      kind: alertKindForStockEvent(event.type),
       sent: result.sent,
       reason: result.reason
     });
@@ -302,16 +433,7 @@ export async function checkProductById(productId: string, options: CheckProductO
   }
 
   if (options.manual) {
-    await prisma.productEvent.create({
-      data: {
-        productId: product.id,
-        type: "MANUAL_CHECK",
-        payload: {
-          access: parsed.access,
-          evidence: parsed.evidence
-        }
-      }
-    });
+    await recordManualCheck(product.id, parsed);
   }
 
   return {
