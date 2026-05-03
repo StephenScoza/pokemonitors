@@ -1,0 +1,99 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum ProductStatus {
+  IN_STOCK
+  OUT_OF_STOCK
+  PREORDER
+  QUEUE
+  UNKNOWN
+}
+
+enum ProductEventType {
+  STATUS_CHANGED
+  DEMAND_THRESHOLD_CROSSED
+  MANUAL_CHECK
+}
+
+enum AlertKind {
+  BACK_IN_STOCK
+  PREORDER_LIVE
+  QUEUE_DETECTED
+  SECURITY_DETECTED
+  HIGH_DEMAND
+  TEST
+}
+
+model Product {
+  id                     String               @id @default(cuid())
+  name                   String
+  url                    String               @unique
+  source                 String
+  sku                    String?
+  price                  Decimal?             @db.Decimal(10, 2)
+  imageUrl               String?
+  status                 ProductStatus        @default(UNKNOWN)
+  demandScore            Int                  @default(0)
+  watchCount             Int                  @default(0)
+  statusChangeCount      Int                  @default(0)
+  alertsEnabled          Boolean              @default(true)
+  isHot                  Boolean              @default(false)
+  isNewRelease           Boolean              @default(false)
+  monitorIntervalMinutes Int                  @default(30)
+  lastCheckedAt          DateTime?
+  lastStatusChangedAt    DateTime?
+  lastHighDemandAlertAt  DateTime?
+  createdAt              DateTime             @default(now())
+  updatedAt              DateTime             @updatedAt
+  scoreHistory           DemandScoreHistory[]
+  events                 ProductEvent[]
+  alerts                 AlertDelivery[]
+
+  @@index([source])
+  @@index([status])
+  @@index([lastCheckedAt])
+}
+
+model DemandScoreHistory {
+  id        String   @id @default(cuid())
+  productId String
+  score     Int
+  reasons   Json
+  createdAt DateTime @default(now())
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId, createdAt])
+}
+
+model ProductEvent {
+  id             String            @id @default(cuid())
+  productId      String
+  type           ProductEventType
+  previousStatus ProductStatus?
+  nextStatus     ProductStatus?
+  payload        Json?
+  createdAt      DateTime          @default(now())
+  product        Product           @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId, createdAt])
+  @@index([type, createdAt])
+}
+
+model AlertDelivery {
+  id         String    @id @default(cuid())
+  productId  String?
+  kind       AlertKind
+  dedupeKey  String    @unique
+  payload    Json?
+  sentAt     DateTime  @default(now())
+  product    Product?  @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId, sentAt])
+  @@index([kind, sentAt])
+}

@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">Pokemonitors mark</title>
+  <desc id="desc">A trading card with alert signal arcs.</desc>
+  <defs>
+    <linearGradient id="card" x1="122" y1="95" x2="379" y2="424" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#eef6f0"/>
+    </linearGradient>
+    <linearGradient id="signal" x1="162" y1="155" x2="365" y2="357" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2563a8"/>
+      <stop offset="0.55" stop-color="#1f8a5b"/>
+      <stop offset="1" stop-color="#f59f00"/>
+    </linearGradient>
+    <filter id="shadow" x="72" y="68" width="368" height="392" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="18" flood-color="#1f2937" flood-opacity=".18" stdDeviation="18"/>
+    </filter>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="#f6f4ef"/>
+  <circle cx="396" cy="108" r="34" fill="#fff3d6"/>
+  <circle cx="96" cy="404" r="42" fill="#e8f1fb"/>
+  <g filter="url(#shadow)">
+    <rect x="138" y="90" width="236" height="332" rx="30" fill="url(#card)" stroke="#1f2937" stroke-width="14"/>
+    <rect x="170" y="126" width="172" height="98" rx="18" fill="#e8f1fb" stroke="#2563a8" stroke-width="10"/>
+    <rect x="176" y="258" width="116" height="18" rx="9" fill="#d7dce2"/>
+    <rect x="176" y="292" width="160" height="18" rx="9" fill="#d7dce2"/>
+    <rect x="176" y="326" width="126" height="18" rx="9" fill="#d7dce2"/>
+  </g>
+  <path d="M202 177a78 78 0 0 1 108 0" fill="none" stroke="url(#signal)" stroke-linecap="round" stroke-width="18"/>
+  <path d="M231 206a36 36 0 0 1 50 0" fill="none" stroke="url(#signal)" stroke-linecap="round" stroke-width="18"/>
+  <circle cx="256" cy="231" r="14" fill="#1f8a5b"/>
+  <path d="M339 348h72m-36-36v72" stroke="#c2413c" stroke-linecap="round" stroke-width="20"/>
+</svg>
